@@ -94,6 +94,12 @@ Never place real credentials, customer data, partner payloads, or production con
 
 The shipment API uses the same branch prefix. List or create drafts at `/shipments`, update them at `PUT /shipments/{id}`, and validate with `POST /shipments/{id}/validate`. This first straight-shipment demo validates an approved consignee, distinct origin and destination airports, and positive gross weight. Edits and validation require the current version from the preceding response.
 
+### Run the M1 browser walkthrough
+
+Start the API on port 5080 with the fixture runtime connection, authority, and audience. Update the fixture operator and manager identities to match two development API access tokens. Start Vite as above and open Shipments. Connect with the fixture tenant and Chicago branch IDs and the operator token. Request a consignee, switch to the manager token to approve it, then switch back to the operator. Save an ORD to FRA draft without gross weight and validate it to see the field error. Enter 24 kg, save, and validate again. Switch to the manager session and load audit history to see the approval and shipment validation.
+
+The development workspace accepts an API token manually and holds it in memory until the session is switched or the page is reloaded. Vite proxies API requests to the local backend. Hosted sign-in and the deployment routing for the frontend remain separate setup work.
+
 ## Team workflow
 
 - Branch from `main` using `feature/<short-name>` or `fix/<short-name>`.

@@ -1,4 +1,5 @@
 import './App.css'
+import M1Workspace from './M1Workspace'
 
 const modules = [
   {
@@ -39,11 +40,10 @@ function App() {
             <span className="nav-icon" aria-hidden="true">◫</span>
             Overview
           </a>
-          <span className="nav-item disabled" aria-disabled="true">
+          <a className="nav-item" href="#m1">
             <span className="nav-icon" aria-hidden="true">⇄</span>
             Shipments
-            <span className="nav-soon">Soon</span>
-          </span>
+          </a>
           <span className="nav-item disabled" aria-disabled="true">
             <span className="nav-icon" aria-hidden="true">▦</span>
             Master data
@@ -129,6 +129,7 @@ function App() {
             ))}
           </div>
 
+          <M1Workspace />
           <footer className="page-footer">
             <span>Architecture and build decisions are documented in the repository.</span>
             <span className="footer-code">TMS / LOCAL / 001</span>

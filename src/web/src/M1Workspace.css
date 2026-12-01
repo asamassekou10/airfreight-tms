@@ -1,0 +1,12 @@
+.m1-workspace { display: grid; gap: 1rem; margin-block: 2rem; color: #203638; }
+.m1-workspace form, .m1-workspace label { display: grid; gap: .5rem; }
+.m1-workspace fieldset { min-width: 0; padding: 1rem; border: 1px solid #dce9e5; border-radius: .5rem; }
+.m1-workspace legend { font-weight: 700; }
+.m1-workspace input, .m1-workspace select, .m1-workspace button { font: inherit; padding: .5rem .65rem; border: 1px solid #a6bbb6; border-radius: .3rem; }
+.m1-workspace button { justify-self: start; background: #e9f4ef; color: #173a31; cursor: pointer; }
+.m1-workspace button:disabled { opacity: .55; cursor: wait; }
+.m1-workspace li { margin-block: .5rem; }
+.m1-workspace li form { margin-block: .5rem; }
+.m1-fields, .m1-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+.m1-fields label { flex: 1 1 10rem; }
+.m1-error { color: #a12626; }
