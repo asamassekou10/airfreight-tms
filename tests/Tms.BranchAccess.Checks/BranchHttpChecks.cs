@@ -56,6 +56,22 @@ internal static class BranchHttpChecks
         var party = await created.Content.ReadFromJsonAsync<Tms.Infrastructure.Data.PartyRequest>()
             ?? throw new InvalidOperationException("Expected the created request.");
         var decisionUrl = $"{partyPath}/party-requests/{party.Id}/approve";
+        using var siblingDecision = await SendAsync(HttpMethod.Post,
+            $"/api/tenants/{tenant}/branches/{dallas}/party-requests/{party.Id}/approve",
+            managerToken, new { reason = "Reviewed" });
+        Expect(siblingDecision, HttpStatusCode.NotFound, "manager approval outside branch denied");
+        using var otherTenantDecision = await SendAsync(HttpMethod.Post,
+            $"/api/tenants/{otherTenant}/branches/{frankfurt}/party-requests/{party.Id}/approve",
+            managerToken, new { reason = "Reviewed" });
+        Expect(otherTenantDecision, HttpStatusCode.NotFound, "manager approval outside tenant denied");
+        using var ownRequest = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", managerToken,
+            new { name = $"Manager request {Guid.NewGuid():N}" });
+        Expect(ownRequest, HttpStatusCode.Created, "manager requests consignee");
+        var ownParty = await ownRequest.Content.ReadFromJsonAsync<Tms.Infrastructure.Data.PartyRequest>()
+            ?? throw new InvalidOperationException("Expected the manager's request.");
+        using var selfApproval = await SendAsync(HttpMethod.Post,
+            $"{partyPath}/party-requests/{ownParty.Id}/approve", managerToken, new { reason = "Reviewed" });
+        Expect(selfApproval, HttpStatusCode.Conflict, "manager self-approval denied");
         using var forbidden = await SendAsync(HttpMethod.Post, decisionUrl, validToken, new { reason = "Reviewed" });
         Expect(forbidden, HttpStatusCode.Forbidden, "operator approval denied");
         using var approved = await SendAsync(HttpMethod.Post, decisionUrl, managerToken, new { reason = "Reviewed" });
