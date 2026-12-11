@@ -21,6 +21,45 @@ jobs:
       - run: dotnet restore Tms.sln
       - run: dotnet build Tms.sln --no-restore --configuration Release
 
+  m1-integration:
+    name: M1 API and PostgreSQL checks
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: tms_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tms_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGDATABASE: tms_fixture
+      PGUSER: postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Load disposable fixture
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE tms_runtime LOGIN'
+          psql -v runtime_role=tms_runtime -f docs/fixtures/m1-branch-access.sql
+      - name: Run branch, approval, and shipment checks
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          export TMS_BRANCH_FIXTURE_CONNECTION="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=$PGUSER"
+          export TMS_BRANCH_RUNTIME_CONNECTION="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=tms_runtime"
+          dotnet run --project tests/Tms.BranchAccess.Checks --configuration Release
+
   web-build:
     name: Web build
     runs-on: ubuntu-latest
