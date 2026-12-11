@@ -3,19 +3,21 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using Npgsql;
+using Tms.Infrastructure.Data;
 
 internal static class BranchHttpChecks
 {
-    public static async Task RunAsync(string connectionString, string issuer, Guid tenant,
+    public static async Task RunAsync(string connectionString, TmsDbContext fixtureDb, string issuer, Guid tenant,
         Guid otherTenant, Guid chicago, Guid dallas, Guid frankfurt)
     {
         const string audience = "tms-fixture-api";
@@ -48,7 +50,15 @@ internal static class BranchHttpChecks
         await CheckAsync("other tenant", otherTenant, frankfurt, validToken, HttpStatusCode.NotFound);
 
         var managerToken = Token(signingKey, audience, "demo-manager");
+        var adminToken = Token(signingKey, audience, "demo-admin");
+        var combinedToken = Token(signingKey, audience, "demo-admin-operator");
+        var allBranchesToken = Token(signingKey, audience, "demo-all-branches");
+        var dallasToken = Token(signingKey, audience, "demo-dallas-operator");
+        var frankfurtToken = Token(signingKey, audience, "demo-frankfurt-operator");
         var partyPath = $"/api/tenants/{tenant}/branches/{chicago}";
+        var dallasPath = $"/api/tenants/{tenant}/branches/{dallas}";
+        var frankfurtPath = $"/api/tenants/{otherTenant}/branches/{frankfurt}";
+        var operatorId = Guid.Parse("20000000-0000-0000-0000-000000000001");
         var consigneeName = $"Demo consignee {Guid.NewGuid():N}";
         using var created = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", validToken,
             new { name = consigneeName });
@@ -57,12 +67,16 @@ internal static class BranchHttpChecks
             ?? throw new InvalidOperationException("Expected the created request.");
         var decisionUrl = $"{partyPath}/party-requests/{party.Id}/approve";
         using var siblingDecision = await SendAsync(HttpMethod.Post,
-            $"/api/tenants/{tenant}/branches/{dallas}/party-requests/{party.Id}/approve",
-            managerToken, new { reason = "Reviewed" });
+            $"{dallasPath}/party-requests/{party.Id}/approve",
+            managerToken, new { reason = "Reviewed", visibilityScope = "branch" });
         Expect(siblingDecision, HttpStatusCode.NotFound, "manager approval outside branch denied");
+        using var adminSiblingDecision = await SendAsync(HttpMethod.Post,
+            $"{dallasPath}/party-requests/{party.Id}/approve",
+            adminToken, new { reason = "Reviewed", visibilityScope = "tenant" });
+        Expect(adminSiblingDecision, HttpStatusCode.NotFound, "admin approval outside branch denied");
         using var otherTenantDecision = await SendAsync(HttpMethod.Post,
             $"/api/tenants/{otherTenant}/branches/{frankfurt}/party-requests/{party.Id}/approve",
-            managerToken, new { reason = "Reviewed" });
+            managerToken, new { reason = "Reviewed", visibilityScope = "branch" });
         Expect(otherTenantDecision, HttpStatusCode.NotFound, "manager approval outside tenant denied");
         using var ownRequest = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", managerToken,
             new { name = $"Manager request {Guid.NewGuid():N}" });
@@ -70,13 +84,28 @@ internal static class BranchHttpChecks
         var ownParty = await ownRequest.Content.ReadFromJsonAsync<Tms.Infrastructure.Data.PartyRequest>()
             ?? throw new InvalidOperationException("Expected the manager's request.");
         using var selfApproval = await SendAsync(HttpMethod.Post,
-            $"{partyPath}/party-requests/{ownParty.Id}/approve", managerToken, new { reason = "Reviewed" });
+            $"{partyPath}/party-requests/{ownParty.Id}/approve", managerToken,
+            new { reason = "Reviewed", visibilityScope = "branch" });
         Expect(selfApproval, HttpStatusCode.Conflict, "manager self-approval denied");
-        using var forbidden = await SendAsync(HttpMethod.Post, decisionUrl, validToken, new { reason = "Reviewed" });
+        using var noScope = await SendAsync(HttpMethod.Post, decisionUrl, adminToken, new { reason = "Reviewed" });
+        Expect(noScope, HttpStatusCode.BadRequest, "approval requires an explicit scope");
+        using var invalidVisibility = await SendAsync(HttpMethod.Post, decisionUrl, adminToken,
+            new { reason = "Reviewed", visibilityScope = "unknown" });
+        Expect(invalidVisibility, HttpStatusCode.BadRequest, "approval rejects an unknown scope");
+        using var forbidden = await SendAsync(HttpMethod.Post, decisionUrl, validToken,
+            new { reason = "Reviewed", visibilityScope = "branch" });
         Expect(forbidden, HttpStatusCode.Forbidden, "operator approval denied");
-        using var approved = await SendAsync(HttpMethod.Post, decisionUrl, managerToken, new { reason = "Reviewed" });
-        Expect(approved, HttpStatusCode.NoContent, "manager approves consignee");
-        using var repeated = await SendAsync(HttpMethod.Post, decisionUrl, managerToken, new { reason = "Repeated" });
+        using var adminQueue = await SendAsync(HttpMethod.Get, $"{partyPath}/party-requests", adminToken);
+        Expect(adminQueue, HttpStatusCode.OK, "approval-only admin can read the queue");
+        var adminRequests = await adminQueue.Content.ReadFromJsonAsync<PartyRequest[]>();
+        if (adminRequests is null || !adminRequests.Any(item => item.Id == party.Id && item.Status == "pending") ||
+            !adminRequests.Any(item => item.Id == ownParty.Id && item.Status == "pending"))
+            throw new InvalidOperationException("Invalid decisions must leave the requests pending in the Admin queue.");
+        using var approved = await SendAsync(HttpMethod.Post, decisionUrl, adminToken,
+            new { reason = "Reviewed", visibilityScope = "branch" });
+        Expect(approved, HttpStatusCode.NoContent, "approval-only admin approves the branch consignee");
+        using var repeated = await SendAsync(HttpMethod.Post, decisionUrl, adminToken,
+            new { reason = "Repeated", visibilityScope = "branch" });
         Expect(repeated, HttpStatusCode.Conflict, "repeat approval denied");
         using var consignees = await SendAsync(HttpMethod.Get, $"{partyPath}/consignees", validToken);
         Expect(consignees, HttpStatusCode.OK, "operator lists approved consignees");
@@ -84,40 +113,174 @@ internal static class BranchHttpChecks
         if (items is null || !items.Any(item => item.Id == party.Id && item.Name == consigneeName))
             throw new InvalidOperationException("Approved consignee is missing from the list.");
 
+        using var adminCatalog = await SendAsync(HttpMethod.Get, $"{partyPath}/consignees", adminToken);
+        Expect(adminCatalog, HttpStatusCode.Forbidden, "approval-only admin cannot list approved parties");
+        using var adminShipments = await SendAsync(HttpMethod.Get, $"{partyPath}/shipments", adminToken);
+        Expect(adminShipments, HttpStatusCode.Forbidden, "approval-only admin cannot list shipments");
+        using var adminSubmission = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", adminToken,
+            new { name = $"Admin request {Guid.NewGuid():N}" });
+        Expect(adminSubmission, HttpStatusCode.Forbidden, "approval-only admin cannot submit a request");
+        using var combinedSubmission = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", combinedToken,
+            new { name = $"Admin and operator request {Guid.NewGuid():N}" });
+        Expect(combinedSubmission, HttpStatusCode.Created, "combined roles retain the operator request grant");
+        var combinedParty = await combinedSubmission.Content.ReadFromJsonAsync<PartyRequest>()
+            ?? throw new InvalidOperationException("Expected the combined member's request.");
+        using var combinedSelfApproval = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests/{combinedParty.Id}/approve",
+            combinedToken, new { reason = "Reviewed", visibilityScope = "tenant" });
+        Expect(combinedSelfApproval, HttpStatusCode.Conflict, "combined admin and operator roles cannot self-approve");
+
+        using var tenantRequest = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", validToken,
+            new { name = $"Tenant consignee {Guid.NewGuid():N}" });
+        Expect(tenantRequest, HttpStatusCode.Created, "operator requests tenant-wide consignee");
+        var tenantParty = await tenantRequest.Content.ReadFromJsonAsync<Tms.Infrastructure.Data.PartyRequest>()
+            ?? throw new InvalidOperationException("Expected the tenant-wide request.");
+        using var managerApproval = await SendAsync(
+            HttpMethod.Post,
+            $"{partyPath}/party-requests/{tenantParty.Id}/approve",
+            managerToken,
+            new { reason = "Approved for all branches", visibilityScope = "tenant" });
+        Expect(managerApproval, HttpStatusCode.NoContent, "manager approves tenant-wide consignee");
+        using var dallasConsignees = await SendAsync(HttpMethod.Get, $"{dallasPath}/consignees", dallasToken);
+        Expect(dallasConsignees, HttpStatusCode.OK, "Dallas operator lists consignees from their own branch");
+        var dallasItems = await dallasConsignees.Content
+            .ReadFromJsonAsync<Tms.Infrastructure.Data.Consignee[]>();
+        if (dallasItems is null ||
+            dallasItems.Any(item => item.Id == party.Id) ||
+            !dallasItems.Any(item => item.Id == tenantParty.Id && item.VisibilityScope == "tenant"))
+        {
+            throw new InvalidOperationException(
+                "Dallas must see the tenant-wide consignee but not the Chicago-only consignee.");
+        }
+        using var frankfurtConsignees = await SendAsync(HttpMethod.Get, $"{frankfurtPath}/consignees", frankfurtToken);
+        Expect(frankfurtConsignees, HttpStatusCode.OK, "Frankfurt operator lists consignees in their own tenant");
+        var frankfurtItems = await frankfurtConsignees.Content.ReadFromJsonAsync<Consignee[]>();
+        if (frankfurtItems is null || frankfurtItems.Any(item => item.Id == party.Id || item.Id == tenantParty.Id))
+            throw new InvalidOperationException("A tenant-wide consignee must remain inside its own tenant.");
+        Console.WriteLine("PASS branch and tenant party visibility");
+
         var options = new DbContextOptionsBuilder<Tms.Infrastructure.Data.TmsDbContext>()
             .UseNpgsql(connectionString).Options;
-        await using var db = new Tms.Infrastructure.Data.TmsDbContext(options);
-        var managerScope = new Tms.Infrastructure.Data.RequestScope(tenant, chicago, issuer, "demo-manager");
-        await using var auditTransaction = await managerScope.BeginAsync(db, CancellationToken.None);
-        var actions = await db.Database.SqlQuery<string>($"""
-            SELECT action AS "Value" FROM audit_events
-            WHERE entity_id = {party.Id} AND tenant_id = {tenant} AND branch_id = {chicago}
-            """).ToListAsync();
-        if (actions.Count != 2 || !actions.Contains("party.requested") || !actions.Contains("party.approved"))
-            throw new InvalidOperationException("Expected exactly one request and one approval audit event.");
-        Console.WriteLine("PASS party request and approval audit events");
+        // Check the database boundary separately from the API's explicit filters.
+        await using (var rlsDb = new TmsDbContext(options))
+        {
+            await rlsDb.Database.OpenConnectionAsync();
+            await using (var dallasScope = await new RequestScope(tenant, dallas, issuer, "demo-dallas-operator")
+                .BeginAsync(rlsDb, CancellationToken.None))
+            {
+                var ids = await rlsDb.Database.SqlQuery<Guid>($"""
+                    SELECT id AS "Value" FROM approved_consignees WHERE id IN ({party.Id}, {tenantParty.Id})
+                    """).ToListAsync();
+                if (ids.Count != 1 || ids[0] != tenantParty.Id)
+                    throw new InvalidOperationException("RLS must expose only the tenant-wide consignee in Dallas.");
+                await dallasScope.CommitAsync();
+            }
+            await using (var frankfurtScope = await new RequestScope(otherTenant, frankfurt, issuer, "demo-frankfurt-operator")
+                .BeginAsync(rlsDb, CancellationToken.None))
+            {
+                var ids = await rlsDb.Database.SqlQuery<Guid>($"""
+                    SELECT id AS "Value" FROM approved_consignees WHERE id IN ({party.Id}, {tenantParty.Id})
+                    """).ToListAsync();
+                if (ids.Count != 0)
+                    throw new InvalidOperationException("RLS must hide both Chicago consignees from the other tenant.");
+                await frankfurtScope.CommitAsync();
+            }
+            await using (var adminScope = await new RequestScope(tenant, chicago, issuer, "demo-admin")
+                .BeginAsync(rlsDb, CancellationToken.None))
+            {
+                var visible = await rlsDb.Database.SqlQuery<int>($"""
+                    SELECT count(*)::int AS "Value" FROM approved_consignees
+                    """).SingleAsync();
+                if (visible != 0)
+                    throw new InvalidOperationException("RLS must deny approved party data to an approval-only admin.");
+                await adminScope.CommitAsync();
+            }
+            var withoutScope = await rlsDb.Database.SqlQuery<int>($"""
+                SELECT count(*)::int AS "Value" FROM approved_consignees
+                """).SingleAsync();
+            if (withoutScope != 0)
+                throw new InvalidOperationException("The reused connection must not retain party visibility.");
+        }
+        Console.WriteLine("PASS consignee RLS by branch, role and transaction scope");
 
         using var secondRequest = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", validToken,
             new { name = $"Rejected consignee {Guid.NewGuid():N}" });
         Expect(secondRequest, HttpStatusCode.Created, "operator requests another consignee");
         var second = await secondRequest.Content.ReadFromJsonAsync<Tms.Infrastructure.Data.PartyRequest>()
             ?? throw new InvalidOperationException("Expected the second request.");
+        using var noReason = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests/{second.Id}/reject",
+            combinedToken, new { });
+        Expect(noReason, HttpStatusCode.BadRequest, "rejection requires a reason");
         using var rejected = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests/{second.Id}/reject",
-            managerToken, new { reason = "Missing documentation" });
-        Expect(rejected, HttpStatusCode.NoContent, "manager rejects consignee");
-        var rejection = await db.Database.SqlQuery<string>($"""
-            SELECT reason AS "Value" FROM audit_events
-            WHERE entity_id = {second.Id} AND action = 'party.rejected'
-            """).SingleAsync();
-        if (rejection != "Missing documentation")
-            throw new InvalidOperationException("Expected rejection reason in audit history.");
+            combinedToken, new { reason = "Missing documentation" });
+        Expect(rejected, HttpStatusCode.NoContent, "combined roles retain the admin decision grant");
         using var audit = await SendAsync(HttpMethod.Get, $"{partyPath}/audit-events", managerToken);
         Expect(audit, HttpStatusCode.OK, "manager reads branch audit");
+        var auditEvents = await audit.Content.ReadFromJsonAsync<AuditEvent[]>()
+            ?? throw new InvalidOperationException("Expected audit events.");
+        CheckDecision(party.Id, "party.approved", "Reviewed", "branch",
+            Guid.Parse("20000000-0000-0000-0000-000000000003"));
+        CheckDecision(tenantParty.Id, "party.approved", "Approved for all branches", "tenant",
+            Guid.Parse("20000000-0000-0000-0000-000000000002"));
+        CheckDecision(second.Id, "party.rejected", "Missing documentation", null,
+            Guid.Parse("20000000-0000-0000-0000-000000000005"));
+        if (auditEvents.Any(entry => (entry.EntityId == ownParty.Id || entry.EntityId == combinedParty.Id) &&
+                entry.Action != "party.requested"))
+            throw new InvalidOperationException("A refused self-approval must not create a decision event.");
+        Console.WriteLine("PASS decision audit includes actor, reason and the approved scope exactly once");
         using var deniedAudit = await SendAsync(HttpMethod.Get, $"{partyPath}/audit-events", validToken);
         Expect(deniedAudit, HttpStatusCode.Forbidden, "operator audit access denied");
+        using var deniedAdminAudit = await SendAsync(HttpMethod.Get, $"{partyPath}/audit-events", adminToken);
+        Expect(deniedAdminAudit, HttpStatusCode.Forbidden, "approval-only admin cannot read operations audit");
+
+        using var incompleteResponse = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken, new { });
+        Expect(incompleteResponse, HttpStatusCode.Created, "empty draft saves without an Incoterm");
+        var incomplete = await incompleteResponse.Content.ReadFromJsonAsync<ShipmentResult>()
+            ?? throw new InvalidOperationException("Expected an incomplete draft.");
+        using var missingFields = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments/{incomplete.Id}/validate",
+            validToken, new { version = incomplete.Version });
+        Expect(missingFields, HttpStatusCode.BadRequest, "incomplete draft cannot validate");
+        await CheckFieldsAsync(missingFields, "customer", "shipper", "consigneeId", "origin", "destination",
+            "pieceCount", "grossWeightKg", "goodsDescription", "incotermCode", "incotermNamedPlace");
+        await CheckStoredShipmentAsync(incomplete.Id, incomplete.Version, "draft");
+        foreach (var nonFiniteWeight in new[] { "NaN", "Infinity" })
+        {
+            try
+            {
+                await using var tx = await fixtureDb.Database.BeginTransactionAsync();
+                await fixtureDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE shipment_drafts SET gross_weight_kg = CAST({nonFiniteWeight} AS numeric)
+                    WHERE id = {incomplete.Id}
+                    """);
+                throw new InvalidOperationException($"PostgreSQL accepted a weight of {nonFiniteWeight}.");
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.CheckViolation)
+            {
+                Console.WriteLine($"PASS PostgreSQL rejects a weight of {nonFiniteWeight}");
+            }
+        }
+        using var partialIncoterm = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken,
+            new { incotermCode = "FCA" });
+        Expect(partialIncoterm, HttpStatusCode.BadRequest, "partial Incoterm cannot be saved");
+        await CheckFieldsAsync(partialIncoterm, "incotermCode");
+        using var invalidCargo = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken,
+            new { pieceCount = 0, grossWeightKg = -1 });
+        Expect(invalidCargo, HttpStatusCode.BadRequest, "invalid cargo cannot be saved");
 
         using var draftResponse = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken,
-            new { consigneeId = party.Id, origin = "ORD", destination = "FRA" });
+            new
+            {
+                customer = "Demo Customer Inc.",
+                shipper = "Demo Shipper LLC",
+                consigneeId = party.Id,
+                origin = "ORD",
+                destination = "FRA",
+                pieceCount = 2,
+                goodsDescription = "Printed brochures",
+                incotermEdition = 2020,
+                incotermCode = "FCA",
+                incotermNamedPlace = "Chicago"
+                // Notify Party is intentionally omitted: it is optional in M1.
+            });
         Expect(draftResponse, HttpStatusCode.Created, "operator saves incomplete shipment");
         var draft = await draftResponse.Content.ReadFromJsonAsync<ShipmentResult>()
             ?? throw new InvalidOperationException("Expected a shipment draft.");
@@ -125,33 +288,149 @@ internal static class BranchHttpChecks
         using var invalid = await SendAsync(HttpMethod.Post, $"{shipmentPath}/validate", validToken,
             new { version = draft.Version });
         Expect(invalid, HttpStatusCode.BadRequest, "missing weight blocks validation");
+        await CheckFieldsAsync(invalid, "grossWeightKg");
+        await CheckStoredShipmentAsync(draft.Id, draft.Version, "draft");
         using var edited = await SendAsync(HttpMethod.Put, shipmentPath, validToken,
-            new { consigneeId = party.Id, origin = "ORD", destination = "FRA", grossWeightKg = 24, version = draft.Version });
+            new
+            {
+                customer = "Demo Customer Inc.",
+                shipper = "Demo Shipper LLC",
+                consigneeId = party.Id,
+                origin = "ORD",
+                destination = "FRA",
+                pieceCount = 2,
+                grossWeightKg = 24,
+                goodsDescription = "Printed brochures",
+                incotermEdition = 2020,
+                incotermCode = "FCA",
+                incotermNamedPlace = "Chicago",
+                version = draft.Version
+            });
         Expect(edited, HttpStatusCode.OK, "operator corrects shipment");
         using var stale = await SendAsync(HttpMethod.Post, $"{shipmentPath}/validate", validToken,
             new { version = draft.Version });
         Expect(stale, HttpStatusCode.Conflict, "stale shipment version denied");
+        await CheckStoredShipmentAsync(draft.Id, draft.Version + 1, "draft");
+        using var dallasChicago = await SendAsync(HttpMethod.Get, $"{partyPath}/shipments", dallasToken);
+        Expect(dallasChicago, HttpStatusCode.NotFound, "Dallas operator cannot list Chicago shipments");
+        using var frankfurtChicago = await SendAsync(HttpMethod.Post, $"{shipmentPath}/validate", frankfurtToken,
+            new { version = draft.Version + 1 });
+        Expect(frankfurtChicago, HttpStatusCode.NotFound, "Frankfurt operator cannot validate a Chicago shipment");
+        using var dallasChicagoValidation = await SendAsync(HttpMethod.Post, $"{shipmentPath}/validate", dallasToken,
+            new { version = draft.Version + 1 });
+        Expect(dallasChicagoValidation, HttpStatusCode.NotFound, "Dallas operator cannot validate a Chicago shipment");
+        await CheckStoredShipmentAsync(draft.Id, draft.Version + 1, "draft");
         using var validated = await SendAsync(HttpMethod.Post, $"{shipmentPath}/validate", validToken,
             new { version = draft.Version + 1 });
         Expect(validated, HttpStatusCode.OK, "corrected shipment validates");
         var result = await validated.Content.ReadFromJsonAsync<ShipmentResult>();
-        if (result?.Status != "validated")
+        if (result?.Status != "validated" || result.Version != draft.Version + 2)
             throw new InvalidOperationException("Expected the shipment to be validated.");
-        var validationCount = await db.Database.SqlQuery<int>($"""
-            SELECT count(*)::int AS "Value" FROM audit_events
-            WHERE entity_id = {draft.Id} AND action = 'shipment.validated'
-            """).SingleAsync();
-        if (validationCount != 1)
-            throw new InvalidOperationException("Expected exactly one shipment validation audit event.");
-        Console.WriteLine("PASS shipment validation audit event");
+        await CheckStoredShipmentAsync(draft.Id, draft.Version + 2, "validated", operatorId);
+        Console.WriteLine("PASS Admin-to-Operator acceptance: corrected draft validates without Notify Party and has exactly one audit event");
         using var listed = await SendAsync(HttpMethod.Get, $"{partyPath}/shipments", validToken);
         Expect(listed, HttpStatusCode.OK, "operator lists branch shipments");
         using var siblingList = await SendAsync(HttpMethod.Get,
-            $"/api/tenants/{tenant}/branches/{dallas}/shipments", validToken);
+            $"{dallasPath}/shipments", validToken);
         Expect(siblingList, HttpStatusCode.NotFound, "cross-branch shipment list denied");
         using var otherTenantList = await SendAsync(HttpMethod.Get,
-            $"/api/tenants/{otherTenant}/branches/{frankfurt}/shipments", validToken);
+            $"{frankfurtPath}/shipments", validToken);
         Expect(otherTenantList, HttpStatusCode.NotFound, "cross-tenant shipment list denied");
+        using var wrongBranchValidation = await SendAsync(HttpMethod.Post,
+            $"{dallasPath}/shipments/{draft.Id}/validate", allBranchesToken, new { version = draft.Version });
+        Expect(wrongBranchValidation, HttpStatusCode.NotFound, "shipment in another branch is hidden even for all-branch user");
+
+        using var localPartyInDallas = await SendAsync(HttpMethod.Post, $"{dallasPath}/shipments", allBranchesToken,
+            new { consigneeId = party.Id });
+        Expect(localPartyInDallas, HttpStatusCode.BadRequest, "Chicago-only consignee cannot be saved in Dallas");
+
+        var dallasInput = new
+        {
+            customer = "Demo Customer Inc.",
+            shipper = "Demo Shipper LLC",
+            consigneeId = tenantParty.Id,
+            origin = "DFW",
+            destination = "FRA",
+            pieceCount = 2,
+            grossWeightKg = 24,
+            goodsDescription = "Printed brochures",
+            incotermEdition = 2020,
+            incotermCode = "FCA",
+            incotermNamedPlace = "Dallas"
+        };
+        using var dallasDraftResponse = await SendAsync(HttpMethod.Post, $"{dallasPath}/shipments", allBranchesToken, dallasInput);
+        Expect(dallasDraftResponse, HttpStatusCode.Created, "tenant-wide consignee can be saved in Dallas");
+        var dallasDraft = await dallasDraftResponse.Content.ReadFromJsonAsync<ShipmentResult>()
+            ?? throw new InvalidOperationException("Expected a Dallas draft.");
+        var dallasValidationPath = $"{dallasPath}/shipments/{dallasDraft.Id}/validate";
+        // Change only disposable fixture data to exercise a saved reference that is no longer eligible.
+        await SetFixtureVisibilityAsync("branch", chicago);
+        try
+        {
+            using var invalidScope = await SendAsync(HttpMethod.Post, dallasValidationPath, allBranchesToken,
+                new { version = dallasDraft.Version });
+            Expect(invalidScope, HttpStatusCode.BadRequest, "validation rechecks the saved consignee's current scope");
+            await CheckFieldsAsync(invalidScope, "consigneeId");
+            await CheckStoredShipmentAsync(dallasDraft.Id, dallasDraft.Version, "draft");
+        }
+        finally
+        {
+            await SetFixtureVisibilityAsync("tenant", null);
+        }
+        using var dallasValidated = await SendAsync(HttpMethod.Post, dallasValidationPath, allBranchesToken,
+            new { version = dallasDraft.Version });
+        Expect(dallasValidated, HttpStatusCode.OK, "restored tenant-wide consignee validates with the unchanged draft version");
+
+        async Task CheckStoredShipmentAsync(Guid id, int version, string status, Guid? validator = null)
+        {
+            var matches = await fixtureDb.Database.SqlQuery<int>($"""
+                SELECT count(*)::int AS "Value" FROM shipment_drafts
+                WHERE id = {id} AND version = {version} AND status = {status} AND notify_party IS NULL
+                """).SingleAsync();
+            if (matches != 1)
+                throw new InvalidOperationException($"Shipment {id}: expected {status}, version {version}, and no Notify Party.");
+
+            var events = await fixtureDb.Database.SqlQuery<AuditEvent>($"""
+                SELECT id AS "Id", actor_id AS "ActorId", entity_id AS "EntityId", action AS "Action",
+                    reason AS "Reason", visibility_scope AS "VisibilityScope", occurred_at AS "OccurredAt"
+                FROM audit_events WHERE entity_id = {id}
+                """).ToListAsync();
+            if (validator is null ? events.Count != 0 :
+                events.Count != 1 || events[0].Action != "shipment.validated" || events[0].ActorId != validator)
+                throw new InvalidOperationException($"Shipment {id}: unexpected audit events for status {status}.");
+        }
+
+        async Task SetFixtureVisibilityAsync(string visibilityScope, Guid? usageBranch)
+        {
+            await using var transaction = await fixtureDb.Database.BeginTransactionAsync();
+            await fixtureDb.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE party_requests SET visibility_scope = {visibilityScope} WHERE id = {tenantParty.Id}
+                """);
+            await fixtureDb.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE approved_consignees SET visibility_scope = {visibilityScope}, branch_id = {usageBranch}
+                WHERE id = {tenantParty.Id}
+                """);
+            await transaction.CommitAsync();
+        }
+
+        void CheckDecision(Guid requestId, string action, string reason, string? scope, Guid actorId)
+        {
+            var events = auditEvents.Where(entry => entry.EntityId == requestId).ToArray();
+            if (events.Length != 2 || events.Count(entry => entry.Action == "party.requested" &&
+                    entry.ActorId == operatorId && entry.Reason is null && entry.VisibilityScope is null) != 1 ||
+                events.Count(entry => entry.Action == action && entry.Reason == reason &&
+                    entry.VisibilityScope == scope && entry.ActorId == actorId) != 1)
+            {
+                throw new InvalidOperationException($"Unexpected request or decision audit for {requestId}.");
+            }
+        }
+
+        static async Task CheckFieldsAsync(HttpResponseMessage response, params string[] expectedFields)
+        {
+            var problem = await response.Content.ReadFromJsonAsync<FieldProblem>();
+            if (problem is null || !expectedFields.ToHashSet().SetEquals(problem.Errors.Keys))
+                throw new InvalidOperationException($"Expected validation errors for {string.Join(", ", expectedFields)}.");
+        }
 
         async Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, string token, object? body = null)
         {
@@ -197,4 +476,5 @@ internal static class BranchHttpChecks
     }
 
     private sealed record ShipmentResult(Guid Id, int Version, string Status);
+    private sealed record FieldProblem(Dictionary<string, string[]> Errors);
 }

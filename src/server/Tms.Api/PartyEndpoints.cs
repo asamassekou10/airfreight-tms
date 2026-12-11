@@ -24,8 +24,8 @@ internal static class PartyEndpoints
         {
             var scope = GetScope(tenantId, branchId, user);
             if (scope is null) return Results.Unauthorized();
-            var parties = await store.ListConsigneesAsync(scope, ct);
-            return parties is null ? Results.NotFound() : Results.Ok(parties);
+            var (access, parties) = await store.ListConsigneesAsync(scope, ct);
+            return ToResult(access, Results.Ok(parties));
         });
 
         group.MapGet("/party-requests", async (Guid tenantId, Guid branchId, ClaimsPrincipal user,
@@ -47,7 +47,9 @@ internal static class PartyEndpoints
                 return Results.BadRequest(new { error = "Enter a consignee name up to 200 characters." });
             var id = Guid.NewGuid();
             return ToResult(await store.RequestAsync(scope, id, name, ct),
-                Results.Json(new PartyRequest(id, name, "pending"), statusCode: StatusCodes.Status201Created));
+                Results.Json(
+                    new PartyRequest(id, name, "pending", VisibilityScope: null, DecidedBy: null),
+                    statusCode: StatusCodes.Status201Created));
         });
 
         group.MapPost("/party-requests/{requestId:guid}/approve", (
@@ -68,7 +70,19 @@ internal static class PartyEndpoints
         var reason = body.Reason?.Trim();
         if (string.IsNullOrEmpty(reason) || reason.Length > 500)
             return Results.BadRequest(new { error = "Enter a decision reason up to 500 characters." });
-        return ToResult(await store.DecideAsync(scope, requestId, reason, approve, ct), Results.NoContent());
+
+        var visibilityScope = body.VisibilityScope?.Trim().ToLowerInvariant();
+        if (approve && visibilityScope is not ("branch" or "tenant"))
+        {
+            return Results.BadRequest(new
+            {
+                error = "Choose branch or tenant visibility when approving a consignee."
+            });
+        }
+
+        return ToResult(
+            await store.DecideAsync(scope, requestId, reason, approve, visibilityScope, ct),
+            Results.NoContent());
     }
 
     internal static RequestScope? GetScope(Guid tenantId, Guid branchId, ClaimsPrincipal user)
@@ -90,5 +104,6 @@ internal static class PartyEndpoints
     };
 
     private sealed record CreatePartyRequest(string? Name);
-    private sealed record PartyDecision(string? Reason);
+    // Visibility is required only for approval. Rejection never exposes a party.
+    private sealed record PartyDecision(string? Reason, string? VisibilityScope);
 }

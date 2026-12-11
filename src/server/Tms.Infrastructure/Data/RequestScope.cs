@@ -10,8 +10,11 @@ public sealed record RequestScope(Guid TenantId, Guid BranchId, string Issuer, s
         var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // These settings are transaction-local. They cannot leak when the
+            // pooled PostgreSQL connection is reused by another HTTP request.
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 SELECT set_config('tms.tenant_id', {TenantId.ToString("D")}, true),
+                       set_config('tms.branch_id', {BranchId.ToString("D")}, true),
                        set_config('tms.identity_issuer', {Issuer}, true),
                        set_config('tms.identity_subject', {Subject}, true)
                 """, cancellationToken);
