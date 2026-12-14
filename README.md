@@ -100,6 +100,15 @@ The shipment API uses the same branch prefix. List or create drafts at `/shipmen
 
 ### Run the M1 browser walkthrough
 
+For the logistics review on the same computer, run `bash tests/Tms.BranchAccess.Checks/run.sh --review` from the repo root. It requires Node/npm in addition to .NET and the PostgreSQL command-line tools. Open [the local review workspace](http://127.0.0.1:5188/?review=1) and choose a demo session. The launcher uses transient signing keys, the real API, and a disposable PostgreSQL database. Keep the terminal running during the review. Press Ctrl+C to stop and discard the fixture.
+
+1. As **Chicago operator**, request a fictional consignee.
+2. Switch to **Chicago manager**, enter a reason, choose branch visibility, and approve the request.
+3. Switch back to **Chicago operator**. Create a draft using the approved consignee, a fictional customer and shipper, ORD to FRA, two pieces of printed brochures, and DAP 2020 with a named place. Save without weight, validate to see the error, then enter 24 kg, save, and validate again.
+4. As **Chicago manager**, load audit history and verify the request, approval, and shipment validation. Switch to **Dallas operator** and confirm the Chicago shipment is absent.
+
+The local review launcher uses synthetic identities. For a walkthrough with the development identity provider, use the setup below.
+
 Start the API on port 5080 with the fixture runtime connection, authority, and audience. Update the fixture identities to match development API access tokens. Start Vite as above and open Shipments. Connect with the fixture tenant and Chicago branch IDs and the operator token. Request a consignee, switch to a different Manager or Admin token, approve it with branch or tenant visibility, then switch back to the operator. Save an ORD to FRA draft without gross weight and validate it to see the field error. Enter 24 kg, save all other required M1 fields, and validate again. Switch to the manager session and load audit history to see the approval and shipment validation.
 
 The development workspace accepts an API token manually and holds it in memory until the session is switched or the page is reloaded. Vite proxies API requests to the local backend. Hosted sign-in and the deployment routing for the frontend remain separate setup work.

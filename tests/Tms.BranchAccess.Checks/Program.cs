@@ -1,6 +1,15 @@
 using Microsoft.EntityFrameworkCore;
 using Tms.Infrastructure.Data;
 
+if (args is ["--review", var dist])
+{
+    await ReviewHost.RunAsync(
+        Environment.GetEnvironmentVariable("TMS_BRANCH_RUNTIME_CONNECTION")
+            ?? throw new InvalidOperationException("A disposable runtime connection is required."),
+        dist);
+    return;
+}
+
 var connectionString = Environment.GetEnvironmentVariable("TMS_BRANCH_FIXTURE_CONNECTION")
     ?? throw new InvalidOperationException("Set TMS_BRANCH_FIXTURE_CONNECTION to the disposable fixture database.");
 var options = new DbContextOptionsBuilder<TmsDbContext>().UseNpgsql(connectionString).Options;

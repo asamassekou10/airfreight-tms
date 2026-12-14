@@ -23,6 +23,14 @@ const modules = [
 ]
 
 function App() {
+  if (new URLSearchParams(window.location.search).get('review') === '1') {
+    return <main className="page-content">
+      <h1>Airfreight TMS</h1>
+      <p>Logistics review using synthetic shipments and demo accounts.</p>
+      <M1Workspace review />
+    </main>
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar" aria-label="Main navigation">

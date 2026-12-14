@@ -21,7 +21,7 @@ type Draft = {
   notifyParty: string | null
 }
 type Audit = { id: string; actorId: string; action: string; entityId: string; reason: string | null; visibilityScope: 'branch' | 'tenant' | null; occurredAt: string }
-type Connection = { path: string; token: string }
+type Connection = { path: string; token: string; label?: string }
 
 class ApiError extends Error {
   readonly status: number
@@ -32,7 +32,8 @@ class ApiError extends Error {
   }
 }
 
-export default function M1Workspace() {
+export default function M1Workspace({ review = false }: { review?: boolean }) {
+  const [dirty, setDirty] = useState(false)
   const [connection, setConnection] = useState<Connection>()
   const [requests, setRequests] = useState<Party[]>([])
   const [consignees, setConsignees] = useState<Party[]>([])
@@ -94,7 +95,7 @@ export default function M1Workspace() {
   }
 
   function select(draft?: Draft) {
-    setSelected(draft); setEditorKey(key => key + 1)
+    setDirty(false); setSelected(draft); setEditorKey(key => key + 1)
   }
 
   function connect(event: FormEvent<HTMLFormElement>) {
@@ -107,6 +108,18 @@ export default function M1Workspace() {
     const session = { token, path: `/api/tenants/${encodeURIComponent(tenant)}/branches/${encodeURIComponent(branch)}` }
     form.reset()
     void run(async () => {
+      await refresh(session)
+      setConnection(session); setAudit([]); setShowAudit(false); select()
+    })
+  }
+
+  function connectReview(role: string, label: string) {
+    void run(async () => {
+      const response = await fetch(`/review-session?role=${encodeURIComponent(role)}`, {
+        method: 'POST', headers: { 'X-Tms-Review': 'local' },
+      })
+      if (!response.ok) throw new Error('Start the local review launcher to use demo sessions.')
+      const session = { ...await response.json() as Connection, label }
       await refresh(session)
       setConnection(session); setAudit([]); setShowAudit(false); select()
     })
@@ -173,12 +186,17 @@ export default function M1Workspace() {
 
   return <section className="m1-workspace" id="m1">
     <h2>Shipment workspace</h2>
-    {!connection ? <form onSubmit={connect}>
+    {!connection ? review ? <div className="m1-actions">
+      <button disabled={busy} onClick={() => connectReview('operator', 'Chicago operator')}>Chicago operator</button>
+      <button disabled={busy} onClick={() => connectReview('manager', 'Chicago manager')}>Chicago manager</button>
+      <button disabled={busy} onClick={() => connectReview('dallas', 'Dallas operator')}>Dallas operator</button>
+    </div> : <form onSubmit={connect}>
       <label>Tenant ID<input name="tenant" required /></label>
       <label>Branch ID<input name="branch" required /></label>
       <label>Development API access token<input name="token" type="password" autoComplete="off" required /></label>
       <button disabled={busy}>Connect</button>
     </form> : <>
+      {connection.label && <p>Current session: <strong>{connection.label}</strong></p>}
       <div className="m1-actions">
         <button disabled={busy} onClick={() => void run(async () => {
           const fresh = await refresh(connection)
@@ -220,7 +238,7 @@ export default function M1Workspace() {
         <ul>{drafts.map(draft => <li key={draft.id}>
           <button onClick={() => select(draft)}>{draft.origin ?? 'Origin pending'} → {draft.destination ?? 'Destination pending'} · {draft.status} · {draft.id.slice(0, 8)}</button>
         </li>)}</ul>
-        <form key={editorKey} onSubmit={save}>
+        <form key={editorKey} onSubmit={save} onChange={() => setDirty(true)}>
           <div className="m1-fields">
             <label>Customer<input name="customer" maxLength={200} defaultValue={selected?.customer ?? ''} disabled={selected?.status === 'validated'} /></label>
             <label>Shipper<input name="shipper" maxLength={200} defaultValue={selected?.shipper ?? ''} disabled={selected?.status === 'validated'} /></label>
@@ -250,7 +268,7 @@ export default function M1Workspace() {
           </div>
           {selected?.status === 'validated' ? <p>Validated · version {selected.version}</p> : <div className="m1-actions">
             <button>Save draft</button>
-            {selected && <button type="button" onClick={() => void run(async () => {
+            {selected && <button type="button" disabled={dirty} onClick={() => void run(async () => {
               select(await api<Draft>(connection, `/shipments/${selected.id}/validate`, 'POST', { version: selected.version }))
               setNotice('Shipment validated.'); await refresh(connection)
             })}>Validate saved draft</button>}

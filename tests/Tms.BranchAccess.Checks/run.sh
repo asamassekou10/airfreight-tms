@@ -35,4 +35,10 @@ owner=(psql -X -h "$work" -p 5432 -U tms_owner -v ON_ERROR_STOP=1)
 
 export TMS_BRANCH_FIXTURE_CONNECTION="Host=$work;Port=5432;Database=tms_m1_fixture;Username=tms_owner"
 export TMS_BRANCH_RUNTIME_CONNECTION="Host=$work;Port=5432;Database=tms_m1_fixture;Username=tms_runtime"
-dotnet run --project tests/Tms.BranchAccess.Checks --configuration Release
+if [[ "${1:-}" == --review ]]; then
+    npm --prefix src/web ci
+    npm --prefix src/web run build
+    dotnet run --project tests/Tms.BranchAccess.Checks --configuration Release -- --review "$PWD/src/web/dist"
+else
+    dotnet run --project tests/Tms.BranchAccess.Checks --configuration Release
+fi
