@@ -213,6 +213,25 @@ internal static class BranchHttpChecks
         using var rejected = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests/{second.Id}/reject",
             combinedToken, new { reason = "Missing documentation" });
         Expect(rejected, HttpStatusCode.NoContent, "combined roles retain the admin decision grant");
+
+        using var pendingRequest = await SendAsync(HttpMethod.Post, $"{partyPath}/party-requests", validToken,
+            new { name = $"Still pending {Guid.NewGuid():N}" });
+        Expect(pendingRequest, HttpStatusCode.Created, "operator requests a third consignee that stays pending");
+        var pendingParty = await pendingRequest.Content.ReadFromJsonAsync<PartyRequest>()
+            ?? throw new InvalidOperationException("Expected the pending request.");
+        using var pendingAsConsignee = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken,
+            new { consigneeId = pendingParty.Id });
+        Expect(pendingAsConsignee, HttpStatusCode.BadRequest, "pending consignee cannot be saved on a shipment");
+        using var rejectedAsConsignee = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken,
+            new { consigneeId = second.Id });
+        Expect(rejectedAsConsignee, HttpStatusCode.BadRequest, "rejected consignee cannot be saved on a shipment");
+        using var selectableConsignees = await SendAsync(HttpMethod.Get, $"{partyPath}/consignees", validToken);
+        Expect(selectableConsignees, HttpStatusCode.OK, "operator lists selectable consignees after rejection");
+        var selectable = await selectableConsignees.Content.ReadFromJsonAsync<Consignee[]>()
+            ?? throw new InvalidOperationException("Expected selectable consignees.");
+        if (selectable.Any(item => item.Id == pendingParty.Id || item.Id == second.Id))
+            throw new InvalidOperationException("Pending and rejected requests must not appear as selectable consignees.");
+
         using var audit = await SendAsync(HttpMethod.Get, $"{partyPath}/audit-events", managerToken);
         Expect(audit, HttpStatusCode.OK, "manager reads branch audit");
         var auditEvents = await audit.Content.ReadFromJsonAsync<AuditEvent[]>()
@@ -327,6 +346,55 @@ internal static class BranchHttpChecks
         if (result?.Status != "validated" || result.Version != draft.Version + 2)
             throw new InvalidOperationException("Expected the shipment to be validated.");
         await CheckStoredShipmentAsync(draft.Id, draft.Version + 2, "validated", operatorId);
+        using var editAfterValidate = await SendAsync(HttpMethod.Put, shipmentPath, validToken,
+            new
+            {
+                customer = "Demo Customer Inc.",
+                shipper = "Demo Shipper LLC",
+                consigneeId = party.Id,
+                origin = "ORD",
+                destination = "FRA",
+                pieceCount = 2,
+                grossWeightKg = 24,
+                goodsDescription = "Printed brochures",
+                incotermEdition = 2020,
+                incotermCode = "FCA",
+                incotermNamedPlace = "Chicago",
+                version = draft.Version + 2
+            });
+        Expect(editAfterValidate, HttpStatusCode.Conflict, "validated shipment cannot be edited");
+        using var revalidate = await SendAsync(HttpMethod.Post, $"{shipmentPath}/validate", validToken,
+            new { version = draft.Version + 2 });
+        Expect(revalidate, HttpStatusCode.Conflict, "already validated shipment cannot validate again");
+        await CheckStoredShipmentAsync(draft.Id, draft.Version + 2, "validated", operatorId);
+
+        using var unknownAirport = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken,
+            new { origin = "ZZZ", destination = "FRA" });
+        Expect(unknownAirport, HttpStatusCode.BadRequest, "unknown airport cannot be saved");
+        using var sameAirportsResponse = await SendAsync(HttpMethod.Post, $"{partyPath}/shipments", validToken,
+            new
+            {
+                customer = "Demo Customer Inc.",
+                shipper = "Demo Shipper LLC",
+                consigneeId = party.Id,
+                origin = "ORD",
+                destination = "ORD",
+                pieceCount = 2,
+                grossWeightKg = 24,
+                goodsDescription = "Printed brochures",
+                incotermEdition = 2020,
+                incotermCode = "FCA",
+                incotermNamedPlace = "Chicago"
+            });
+        Expect(sameAirportsResponse, HttpStatusCode.Created, "same origin and destination can save as draft");
+        var sameAirports = await sameAirportsResponse.Content.ReadFromJsonAsync<ShipmentResult>()
+            ?? throw new InvalidOperationException("Expected a same-airport draft.");
+        using var sameAirportsValidation = await SendAsync(HttpMethod.Post,
+            $"{partyPath}/shipments/{sameAirports.Id}/validate", validToken, new { version = sameAirports.Version });
+        Expect(sameAirportsValidation, HttpStatusCode.BadRequest, "same origin and destination cannot validate");
+        await CheckFieldsAsync(sameAirportsValidation, "destination");
+        await CheckStoredShipmentAsync(sameAirports.Id, sameAirports.Version, "draft");
+
         Console.WriteLine("PASS Admin-to-Operator acceptance: corrected draft validates without Notify Party and has exactly one audit event");
         using var listed = await SendAsync(HttpMethod.Get, $"{partyPath}/shipments", validToken);
         Expect(listed, HttpStatusCode.OK, "operator lists branch shipments");
