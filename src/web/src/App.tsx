@@ -1,4 +1,5 @@
 import './App.css'
+import M1Workspace from './M1Workspace'
 
 const modules = [
   {
@@ -22,6 +23,14 @@ const modules = [
 ]
 
 function App() {
+  if (new URLSearchParams(window.location.search).get('review') === '1') {
+    return <main className="page-content">
+      <h1>Airfreight TMS</h1>
+      <p>Logistics review using synthetic shipments and demo accounts.</p>
+      <M1Workspace review />
+    </main>
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar" aria-label="Main navigation">
@@ -39,11 +48,10 @@ function App() {
             <span className="nav-icon" aria-hidden="true">◫</span>
             Overview
           </a>
-          <span className="nav-item disabled" aria-disabled="true">
+          <a className="nav-item" href="#m1">
             <span className="nav-icon" aria-hidden="true">⇄</span>
             Shipments
-            <span className="nav-soon">Soon</span>
-          </span>
+          </a>
           <span className="nav-item disabled" aria-disabled="true">
             <span className="nav-icon" aria-hidden="true">▦</span>
             Master data
@@ -129,6 +137,7 @@ function App() {
             ))}
           </div>
 
+          <M1Workspace />
           <footer className="page-footer">
             <span>Architecture and build decisions are documented in the repository.</span>
             <span className="footer-code">TMS / LOCAL / 001</span>

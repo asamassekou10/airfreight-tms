@@ -4,12 +4,12 @@ M1 decisions recorded on 2026-12-08. M1 is the approved first slice. Transitions
 
 ## Shipment lifecycle
 
-M1 covers creating a Draft and validating it. Booking, transit, arrival, delivery, cancellation, consolidation, and AWB rules below are post-M1 proposals and are not implementation approval. The Notify Party is optional in M1.
+M1 covers creating a Draft and validating it. Reopening, booking, transit, arrival, delivery, cancellation, consolidation, and AWB rules below are post-M1 proposals and are not implementation approval. The Notify Party is optional in M1.
 
 | From | To | Who | Conditions |
 | --- | --- | --- | --- |
 | None | Draft | Operator, Manager | Active branch in the user's tenant. Allow incomplete drafts. |
-| Draft | Validated | Operator, Manager | Required parties are approved and eligible. Route, cargo, and required commercial fields pass validation. Return field errors and retain Draft on failure. |
+| Draft | Validated | Operator, Manager | The consignee is approved and eligible. Customer and shipper are required text fields in M1. Route, cargo, and required commercial fields pass validation. Return field errors and retain Draft on failure. |
 | Validated | Draft | Operator, Manager | Reopen before booking to change validated details. Require validation again. |
 | Validated | Booked | Operator, Manager | Record a confirmed booking reference. For a consolidation, use the shared booking. |
 | Booked | In transit | Operator, Manager | Record departure for the applicable air movement. |
@@ -58,8 +58,8 @@ The API must enforce the selected scope on reads, writes, search, and shipment v
 
 1. An operator finds that the consignee is missing and submits a party request. The pending record cannot be selected for shipment validation.
 2. The operator cannot approve the request, even if the same user also holds the Manager role. The request remains pending.
-3. A different authorized Manager or an Admin approves or rejects the request with a reason and chooses branch-scoped or tenant-wide visibility. The decision and its scope are recorded in the audit history.
-4. An approved, active party within the shipment's authorized scope becomes selectable. Rejected, archived, or out-of-scope records cannot be selected for new shipments.
+3. A different Manager or Admin with access to the request branch records a reason. Approval also requires choosing branch-scoped or tenant-wide visibility. Rejection does not ask for visibility. The decision, reason, and any approved scope are recorded in the audit history.
+4. An approved consignee within the shipment's authorized scope becomes selectable. Pending, rejected, or out-of-scope records cannot be selected.
 5. The operator creates a straight shipment draft. Validation reports missing required data without changing state. After correcting the draft, validation advances it to Validated.
 6. Unauthorized roles and users outside the tenant or branch scope cannot read or change the shipment. Inaccessible records are not disclosed through list results or error messages.
 
@@ -67,7 +67,7 @@ M1 ends at draft validation. Booking, consolidation, AWB issuance, partner excha
 
 ## Concrete M1 review scenario
 
-Use synthetic data throughout. Demo Forwarding has two branches, Chicago and Dallas. A Chicago operator and a Chicago manager each have access only to Chicago. Another forwarding company has its own operator and manager. The sample shipment is a straight shipment from ORD to FRA with two cartons of printed brochures at 24 kg total gross weight.
+Use synthetic data throughout. Demo Forwarding has two branches, Chicago and Dallas. Use a Chicago-only Operator, Manager and Admin, a Dallas-only Operator, and an Operator from the other forwarding company. The sample shipment is a straight shipment from ORD to FRA with two cartons of printed brochures at 24 kg total gross weight.
 
 | Step | Action | Expected result |
 | --- | --- | --- |
@@ -83,10 +83,10 @@ Use synthetic data throughout. Demo Forwarding has two branches, Chicago and Dal
 | Topic | Decision |
 | --- | --- |
 | M1 scope | M1 ends when a straight-shipment draft is validated. Booking, AWB, consolidation, delivery, and finance are later slices. |
-| Required fields | Customer, shipper, consignee, origin and destination airports, piece count, gross weight, goods description, and Incoterm with named place. |
+| Required fields | Customer and shipper (text in M1), an approved eligible consignee, origin and destination airports, piece count, gross weight, goods description, and Incoterm with named place. |
 | Notify Party | Optional in M1. |
-| Party approval | An operator may request a new or changed party. A different Manager or an Admin must approve or reject with a reason. The requester cannot approve their own request, even when holding both Operator and Manager roles. |
-| Party visibility | At approval time, the Manager or Admin chooses branch-scoped or tenant-wide visibility. The API enforces that scope. |
+| Party approval | An operator may request a missing consignee. A different Manager or an Admin with access to the request branch must approve or reject with a reason. The requester cannot approve their own request, even when holding both Operator and Manager roles. |
+| Party visibility | At approval time only, the Manager or Admin chooses branch-scoped or tenant-wide visibility. The API and PostgreSQL enforce that scope. |
 | Role combinations | A user may hold multiple roles simultaneously; effective permissions are the union of those grants within the user's tenant and branch scope. |
 | Financial visibility | Only Finance may view cost, revenue, and margin. |
 | All-branch access | An all-branch grant includes branches created in the future. |
@@ -99,8 +99,8 @@ These criteria elaborate [issue #5](https://github.com/asamassekou10/airfreight-
 | Case | Expected API behavior |
 | --- | --- |
 | Save an incomplete draft | Persist supplied fields and keep the shipment in Draft. Reject malformed values and invalid references during the save. |
-| Validate an incomplete draft | Return field-level errors and leave the state and version unchanged. |
-| Validate with an ineligible party | Reject validation if a selected party is missing, unapproved, archived, outside the tenant or approved visibility scope, or lacks the required role. Apply the same checks when validating a previously saved reference. |
+| Validate an incomplete draft | Return field-level errors and leave the state, version, and audit history unchanged. |
+| Validate with an ineligible consignee | Reject validation if the consignee is missing, unapproved, or outside the shipment tenant or approved visibility scope. Apply the same checks when validating a previously saved reference. |
 | Validate a complete draft | Persist the Validated state and its audit event in one transaction. The event records actor, shipment, branch, timestamp, and the state transition. |
 | Save or validate an outdated version | Reject the request as a conflict. Preserve the current data and let the client reload before retrying. |
 | List, read, edit, or validate outside authorized scope | Apply tenant and branch scope to each operation. Exclude inaccessible rows from lists and avoid disclosing record details through errors. |
@@ -109,19 +109,15 @@ For the first demonstration, show only the actions needed to find approved parti
 
 ## Implementation criteria for party approval
 
-These proposed criteria elaborate [issue #4](https://github.com/asamassekou10/airfreight-tms/issues/4). The first demonstration covers a request for a missing consignee.
+These criteria elaborate [issue #4](https://github.com/asamassekou10/airfreight-tms/issues/4). M1 covers requests for missing consignees only. Changing or archiving a party and duplicate detection are outside M1.
 
 | Case | Expected API behavior |
 | --- | --- |
-| Submit a new or changed party request | Save a Pending request with its requester and scope. A pending change does not alter an existing approved party. |
-| Review potential duplicates | Surface eligible matches within the reviewer's authorized scope. Allow the reviewer to use an eligible existing party or approve a new one with a reason. Avoid treating name similarity alone as proof of duplication. |
+| Submit a request for a missing consignee | Save a Pending request with its requester and branch, and record the request event in the same transaction. Visibility is not set until approval. |
 | Approve a pending request | Verify that the approver is a different authorized Manager or an Admin. Reject self-approval even if the requester also holds the Manager role. Save the decision, reason, selected branch or tenant scope, resulting party reference, and audit event in one transaction. Only an active party with the required role becomes selectable within the approved scope. |
 | Reject a pending request | Verify the approver is a different authorized Manager or an Admin. Record the reviewer and reason in the decision and audit history. Leave existing party records untouched. |
 | Two reviewers decide the same request | Accept only one decision. Return a conflict to the second reviewer and preserve the first decision and its effects. |
-| Archive an approved party | Remove it from new selections and reject it on subsequent draft validation. Preserve historical references and issued document snapshots. |
 | Access a request or party outside authorized scope | Exclude it from search and reject direct reads and writes without exposing record details. |
-
-Request state and party eligibility are separate. Proposed request states are Pending, Approved, and Rejected. At approval, a Manager or Admin selects branch-scoped or tenant-wide visibility, and the API enforces that choice. Approval and archive operations depend on the authorization foundation in issue #3.
 
 ## Review before implementation
 
