@@ -100,6 +100,8 @@ The shipment API uses the same branch prefix. List or create drafts at `/shipmen
 
 ### Run the M1 browser walkthrough
 
+The workspace opens in French by default. Use **Langue → English** if you want to follow the English button names below. The browser remembers the selected language. Audit timestamps are displayed in the Europe/Paris time zone.
+
 For the logistics review on the same computer, run `bash tests/Tms.BranchAccess.Checks/run.sh --review` from the repo root. It requires Node/npm in addition to .NET and the PostgreSQL command-line tools. Open [the local review workspace](http://127.0.0.1:5188/?review=1) and choose a demo session. The launcher uses transient signing keys, the real API, and a disposable PostgreSQL database. Keep the terminal running during the review. Press Ctrl+C to stop and discard the fixture.
 
 1. As **Chicago operator**, request a fictional consignee.
