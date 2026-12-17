@@ -28,6 +28,9 @@ internal static class BranchHttpChecks
         Environment.SetEnvironmentVariable("ConnectionStrings__Tms", connectionString);
         Environment.SetEnvironmentVariable("Authentication__Authority", issuer);
         Environment.SetEnvironmentVariable("Authentication__Audience", audience);
+        Environment.SetEnvironmentVariable("Pilot__Enabled","true");
+        Environment.SetEnvironmentVariable("Pilot__ContainerSas",null);
+        Environment.SetEnvironmentVariable("Authentication__Scope","pilot.access");
         using var factory = new WebApplicationFactory<Tms.Api.ApiAssemblyMarker>().WithWebHostBuilder(builder =>
         {
             builder.UseContentRoot(AppContext.BaseDirectory);
@@ -45,6 +48,7 @@ internal static class BranchHttpChecks
         await CheckAsync("anonymous", tenant, chicago, null, HttpStatusCode.Unauthorized);
         await CheckAsync("invalid signature", tenant, chicago, Token(new RsaSecurityKey(otherRsa), audience), HttpStatusCode.Unauthorized);
         await CheckAsync("wrong audience", tenant, chicago, Token(signingKey, "another-api"), HttpStatusCode.Unauthorized);
+        await CheckAsync("missing delegated scope", tenant, chicago, Token(signingKey, audience, scope:"unrelated"), HttpStatusCode.Unauthorized);
         await CheckAsync("assigned branch", tenant, chicago, validToken, HttpStatusCode.OK);
         await CheckAsync("sibling branch", tenant, dallas, validToken, HttpStatusCode.NotFound);
         await CheckAsync("other tenant", otherTenant, frankfurt, validToken, HttpStatusCode.NotFound);
@@ -449,6 +453,67 @@ internal static class BranchHttpChecks
             new { version = dallasDraft.Version });
         Expect(dallasValidated, HttpStatusCode.OK, "restored tenant-wide consignee validates with the unchanged draft version");
 
+        var founder = Token(signingKey,audience,"pilot-owner");
+        var employee = Token(signingKey,audience,"pilot-employee");
+        async Task<System.Text.Json.JsonElement> Account(string op,string bearer,object input,HttpStatusCode expected=HttpStatusCode.OK)
+        {
+            using var response = await SendAsync(HttpMethod.Post,"/api/account/"+op,bearer,input);
+            Expect(response,expected,"pilot "+op+" "+expected);
+            return response.IsSuccessStatusCode ? await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>() : default;
+        }
+        await Account("register",founder,new {company="Test Transit",agency="Roissy",airport="CDG",name="Owner"});
+        var workspace = (await Account("list",founder,new {}))[0];
+        var org = workspace.GetProperty("tenant").GetGuid();
+        var office = workspace.GetProperty("branch").GetGuid();
+        var path = $"/api/tenants/{org}/branches/{office}/operations";
+        await Account("settings",founder,new {tenant=org,branch=office,company="Test Transit",agency="Roissy CDG",airport="CDG"});
+        await Account("settings",employee,new {tenant=org,branch=office,company="Denied",agency="Denied",airport="LYS"},HttpStatusCode.NotFound);
+        var invite = new {tenant=org,branch=office,role="operator"};
+        await Account("invite",employee,invite,HttpStatusCode.NotFound);
+        var code = (await Account("invite",founder,invite)).GetProperty("code").GetString();
+        await Account("join",employee,new {code,name="Employee"});
+        await Account("join",founder,new {code,name="Owner"},HttpStatusCode.NotFound);
+        await Account("branch",founder,new {tenant=org,agency="Lyon",airport="LYS"});
+        if ((await Account("list",employee,new {})).GetArrayLength()!=1) throw new InvalidOperationException("Branch leaked.");
+        using var addCustomer = await SendAsync(HttpMethod.Post,path+"/customers",employee,new {name="Example",city="Paris"});
+        Expect(addCustomer,HttpStatusCode.NoContent,"employee creates customer");
+        using var read = await SendAsync(HttpMethod.Get,path,founder);
+        Expect(read,HttpStatusCode.OK,"owner reads customers");
+        if (!(await read.Content.ReadAsStringAsync()).Contains("Example")) throw new InvalidOperationException("Customer missing.");
+        var customerId = (await read.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("clients")[0].GetProperty("id").GetGuid();
+        using var edit = await SendAsync(HttpMethod.Put,path+"/customers/"+customerId,employee,new {name="Updated",address="Demo"});
+        Expect(edit,HttpStatusCode.NoContent,"customer edit");
+        using var cross = await SendAsync(HttpMethod.Get,path,validToken);
+        Expect(cross,HttpStatusCode.NotFound,"tenant boundary");
+        var member = (await Account("team",founder,invite))[0].GetProperty("id").GetGuid();
+        await Account("role",founder,new {tenant=org,branch=office,member,role="manager"});
+        await Account("remove",founder,new {tenant=org,branch=office,member});
+        using var revoked = await SendAsync(HttpMethod.Get,path,employee);
+        Expect(revoked,HttpStatusCode.NotFound,"membership revocation");
+        var ops = $"{dallasPath}/operations/{dallasDraft.Id}";
+        using var schedule = await SendAsync(HttpMethod.Put,ops+"/schedule",dallasToken,new {departure="2027-04-12T14:30"});
+        Expect(schedule,HttpStatusCode.NoContent,"schedule");
+        foreach(var step in new[]{2,1,1,2,3,4}.Select((n,i)=>(n,i)))
+        {
+            using var move = await SendAsync(HttpMethod.Post,ops+"/events",dallasToken,new {step=step.n});
+            Expect(move,step.i is 0 or 2 ? HttpStatusCode.Conflict : HttpStatusCode.NoContent,"event ordering");
+        }
+        using var upload = new HttpRequestMessage(HttpMethod.Post,ops+"/files?filename=example.pdf");
+        upload.Headers.Authorization = new AuthenticationHeaderValue("Bearer",dallasToken);
+        upload.Content = new ByteArrayContent("%PDF-1.4 fixture"u8.ToArray());
+        using var uploaded = await client.SendAsync(upload);
+        Expect(uploaded,HttpStatusCode.NoContent,"file upload");
+        using var records = await SendAsync(HttpMethod.Get,dallasPath+"/operations",dallasToken);
+        var record = (await records.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("records").GetProperty(dallasDraft.Id.ToString());
+        if (record.GetProperty("milestones").GetArrayLength()!=4 || record.GetProperty("departure").GetString()!="2027-04-12T14:30")
+            throw new InvalidOperationException("Operational data missing.");
+        var fileUrl = ops+"/files/"+record.GetProperty("files")[0].GetProperty("id").GetString();
+        using var downloaded = await SendAsync(HttpMethod.Get,fileUrl,dallasToken);
+        Expect(downloaded,HttpStatusCode.OK,"download");
+        if (await downloaded.Content.ReadAsStringAsync()!="%PDF-1.4 fixture") throw new InvalidOperationException("Wrong file.");
+        using var denied = await SendAsync(HttpMethod.Get,fileUrl,validToken);
+        Expect(denied,HttpStatusCode.NotFound,"sibling branch file denied");
+
         async Task CheckStoredShipmentAsync(Guid id, int version, string status, Guid? validator = null)
         {
             var matches = await fixtureDb.Database.SqlQuery<int>($"""
@@ -515,12 +580,12 @@ internal static class BranchHttpChecks
             Console.WriteLine($"PASS HTTP {scenario}");
         }
 
-        string Token(SecurityKey key, string tokenAudience, string subject = "demo-operator") => new JsonWebTokenHandler().CreateToken(
+        string Token(SecurityKey key, string tokenAudience, string subject = "demo-operator", string scope = "pilot.access") => new JsonWebTokenHandler().CreateToken(
             new SecurityTokenDescriptor
             {
                 Issuer = issuer,
                 Audience = tokenAudience,
-                Subject = new ClaimsIdentity([new Claim("sub", subject)]),
+                Subject = new ClaimsIdentity([new Claim("sub", subject),new Claim("scp",scope)]),
                 Expires = DateTime.UtcNow.AddMinutes(5),
                 SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256)
             });
