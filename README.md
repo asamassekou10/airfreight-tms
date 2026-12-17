@@ -4,7 +4,31 @@ Multi-tenant airfreight-forwarding TMS. The product and architecture decisions a
 
 ## Current goal
 
-The first milestone is a secure shipment-draft vertical slice: a manager approves party data, an authorized operator creates and validates a straight-shipment draft, tenant/branch permissions are enforced by the API, and the actions are auditable. Track progress in the GitHub milestone **M1: Secure shipment draft vertical slice**. The full product outcome and milestone exit criteria are in the build plan.
+Run the French-first pilot with two people at a freight forwarding company. The operator prepares a CDG–JFK export. A different person approves the consignee. After signing back in, the operator should find the customer, shipment, documents and manually recorded milestones intact.
+
+## Start the persistent pilot on a new Mac
+
+Use a regular user account. Install Git, .NET 10, Node.js 22.12+, npm, PostgreSQL server and client tools, Python 3, zip and unzip. No Docker, Azure account or tunnel is needed for local testing. On Homebrew, add the keg-only tools to the current shell after installing them.
+
+```sh
+brew install dotnet@10 node@24 postgresql@17 python
+export PATH="$(brew --prefix dotnet@10)/libexec:$(brew --prefix node@24)/bin:$(brew --prefix postgresql@17)/bin:$PATH"
+git clone https://github.com/asamassekou10/airfreight-tms.git
+cd airfreight-tms
+npm --prefix src/web ci
+bash deploy/local-pilot.sh --build
+```
+
+Until the Phase 1 PR merges, run `git switch --track origin/codex/phase-one-pilot` immediately after entering the cloned directory. Use a separate branch from the accepted base for follow-up work.
+
+1. Open [the pilot](http://127.0.0.1:5198/#m1). Find the three private key files in `~/Library/Application Support/AirfreightPilot/`. Each installation creates its own accounts and empty database.
+2. Use the contents of `Acces-1.txt` as your personal key. Create a fictional company and Roissy branch. Under **Équipe et agences**, generate an operator invitation.
+3. In another browser profile sign in with `Acces-2.txt`. Select **J’ai un code d’invitation** and enter the invitation from step 2. The personal key signs you in. The invitation grants membership.
+4. Follow the [acceptance walkthrough](deploy/pilot.md#pilot-acceptance). Use fictional data only. Never paste keys, invitations or customer data into GitHub.
+
+Stop the API with Ctrl+C. Re-run `bash deploy/local-pilot.sh` for the cached build or add `--build` after code changes. The private PostgreSQL cluster continues running. To stop it after the API exits, use `pg_ctl -D "$HOME/Library/Application Support/AirfreightPilot/data" -m fast -w stop`. The launcher starts it again on the next run. Do not remove the data directory to fix a migration failure.
+
+See the [architecture and handoff](docs/decisions/0002-pilot.md) and [deployment guide](deploy/pilot.md). The Docker setup below is for direct API development and uses a different database.
 
 ## Repository layout
 
@@ -70,7 +94,7 @@ From the repository root:
    dotnet run --project src/server/Tms.Worker
    ```
 
-## Current scaffold status
+## API access and isolation
 
 The issue #3 branch lookup is available at `GET /api/tenants/{tenantId}/branches/{branchId}` when both `Authentication__Authority` (the HTTPS identity provider authority) and `Authentication__Audience` (the API audience) are configured. Use an API access token. Apply the checked-in migrations to provision the required PostgreSQL tables, then use active memberships matching the tenant and branch being requested.
 
@@ -92,7 +116,7 @@ For a database without demo data, apply the SQL files in [db/migrations](db/migr
 
 The consignee approval slice uses the same branch route prefix. Operators and managers create requests with `POST /party-requests` and a JSON `name`. A different Manager or an Admin approves with a `reason` and `visibilityScope` of `branch` or `tenant`; rejection needs only a `reason`. Self-approval is denied even when the requester also holds the Manager role. `GET /consignees` returns branch-scoped parties for the active branch plus tenant-wide parties, and managers can read the latest in-scope operational events with `GET /audit-events`.
 
-This branch implements the M1 development slice: bearer-token authentication, tenant and branch enforcement, cumulative roles, scoped consignee approval, shipment drafts, validation, and operational audit events. It is still a development workflow, not a production-ready TMS: hosted sign-in, complete master-data modeling, partner integrations, booking, AWB, finance, and post-validation shipment states remain future work.
+The pilot records manual milestones after validation. Automated airline tracking, booking integrations, AWB issuance and billing remain outside this release.
 
 Never place real credentials, customer data, partner payloads, or production connection strings in the repository. Production secrets belong in Azure Key Vault and are supplied through managed identity and environment configuration.
 
@@ -102,12 +126,12 @@ The shipment API uses the same branch prefix. List or create drafts at `/shipmen
 
 The workspace opens in French by default. Use **Langue → English** if you want to follow the English button names below. The browser remembers the selected language. Audit timestamps are displayed in the Europe/Paris time zone.
 
-For the logistics review on the same computer, run `bash tests/Tms.BranchAccess.Checks/run.sh --review` from the repo root. It requires Node/npm in addition to .NET and the PostgreSQL command-line tools. Open [the local review workspace](http://127.0.0.1:5188/?review=1) and choose a demo session. The launcher uses transient signing keys, the real API, and a disposable PostgreSQL database. Keep the terminal running during the review. Press Ctrl+C to stop and discard the fixture.
+For the logistics review on the same computer, run `bash tests/Tms.BranchAccess.Checks/run.sh --review` from the repo root. It requires Node/npm in addition to .NET and the PostgreSQL command-line tools. Open [the local review workspace](http://127.0.0.1:5188/?review=1). Choose **Créer mon espace**, configure the sample company and branch, and open the dashboard. This disposable mode discards data on shutdown. The customer directory, attachments and milestones in this mode reset on reload.
 
-1. As **Chicago operator**, request a fictional consignee.
-2. Switch to **Chicago manager**, enter a reason, choose branch visibility, and approve the request.
-3. Switch back to **Chicago operator**. Create a draft using the approved consignee, a fictional customer and shipper, ORD to FRA, two pieces of printed brochures, and DAP 2020 with a named place. Save without weight, validate to see the error, then enter 24 kg, save, and validate again.
-4. As **Chicago manager**, load audit history and verify the request, approval, and shipment validation. Switch to **Dallas operator** and confirm the Chicago shipment is absent.
+1. Request a fictional consignee as the operator.
+2. Select **Responsable** under **Simuler un autre accès**. Enter a reason and choose branch visibility before approving.
+3. Return to **Opérateur** and create a CDG–JFK draft with two pieces of printed brochures and DAP 2020 with a named place. Save without weight, verify validation fails, then save 24 kg and validate again.
+4. Check the audit history as manager. Choose **Autre agence** to verify that the shipment is absent.
 
 The local review launcher uses synthetic identities. For a walkthrough with the development identity provider, use the setup below.
 

@@ -2,6 +2,8 @@
 
 **Architecture baseline — November 19, 2026**
 
+The [Phase 1 pilot decision](docs/decisions/0002-pilot.md) documents the temporary local identity and document storage options, the same-origin pilot package and the hosted release gates.
+
 ## 1. Executive decision
 
 Build a **multi-tenant, airfreight-forwarding SaaS** first. Provide a browser client as the primary product. Keep the API contract suitable for a later Windows desktop client. Both clients must use the same backend, authorization rules, data model, and integrations. Do not build a second backend or connect a desktop client directly to the database.

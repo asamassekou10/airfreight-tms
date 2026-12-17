@@ -1,4 +1,10 @@
 export const french: Record<string, string> = {
+  'Choose your role.': 'Choisissez votre rôle.',
+  'Start as the Chicago operator. Switch roles at any time to review a request or compare branches.': 'Commencez comme opérateur à Chicago. Changez de rôle à tout moment pour examiner une demande ou comparer les agences.',
+  'Request a consignee and prepare a shipment to Frankfurt.': 'Demandez l’ajout d’un destinataire et préparez une expédition vers Francfort.',
+  'Approve consignee requests and review the audit history.': 'Approuvez les demandes de destinataires et consultez le journal d’audit.',
+  'Check which shipments are visible to the Dallas branch.': 'Vérifiez quelles expéditions sont visibles depuis l’agence de Dallas.',
+  'Open workspace': 'Ouvrir le bureau',
   'Forwarding operations': 'Opérations de transit',
   Operations: 'Opérations',
   'Air freight': 'Fret aérien',
