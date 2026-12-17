@@ -1,151 +1,50 @@
+import { useEffect, useState } from 'react'
 import './App.css'
 import M1Workspace from './M1Workspace'
+import { translate } from './locale'
+import type { Language } from './locale'
 
-const modules = [
-  {
-    number: '01',
-    name: 'Master data',
-    description: 'Customers, parties, airports, airlines, agents, and Incoterms.',
-    status: 'First build slice',
-  },
-  {
-    number: '02',
-    name: 'Shipment desk',
-    description: 'Shipment parties, route legs, cargo, validation, and milestones.',
-    status: 'Planned',
-  },
-  {
-    number: '03',
-    name: 'Air waybills',
-    description: 'House and master AWBs, document versions, and partner exchange.',
-    status: 'Planned',
-  },
-]
+export default function App() {
+  const [language, setLanguage] = useState<Language>(() => localStorage.getItem('tms.language') === 'en' ? 'en' : 'fr')
+  const t = (message: string) => translate(language, message)
+  useEffect(() => {
+    document.documentElement.lang = language
+    localStorage.setItem('tms.language', language)
+  }, [language])
 
-function App() {
-  if (new URLSearchParams(window.location.search).get('review') === '1') {
-    return <main className="page-content">
-      <h1>Airfreight TMS</h1>
-      <p>Logistics review using synthetic shipments and demo accounts.</p>
-      <M1Workspace review />
-    </main>
-  }
+  const review = new URLSearchParams(window.location.search).get('review') === '1'
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar" aria-label="Main navigation">
-        <a className="brand" href="/" aria-label="Airfreight TMS home">
-          <span className="brand-mark" aria-hidden="true">A</span>
-          <span className="brand-copy">
-            <strong>Airfreight</strong>
-            <span>TRANSPORT SYSTEM</span>
-          </span>
+    <div className="operations-shell">
+      <aside className="operations-sidebar">
+        <a href="#m1" className="operations-brand">
+          <span className="operations-mark" aria-hidden="true">AF</span>
+          <span>Airfreight TMS<small>{t('Forwarding operations')}</small></span>
         </a>
-
-        <div className="nav-label">WORKSPACE</div>
-        <nav className="nav-list">
-          <a className="nav-item active" href="#overview" aria-current="page">
-            <span className="nav-icon" aria-hidden="true">◫</span>
-            Overview
-          </a>
-          <a className="nav-item" href="#m1">
-            <span className="nav-icon" aria-hidden="true">⇄</span>
-            Shipments
-          </a>
-          <span className="nav-item disabled" aria-disabled="true">
-            <span className="nav-icon" aria-hidden="true">▦</span>
-            Master data
-            <span className="nav-soon">Soon</span>
-          </span>
-          <span className="nav-item disabled" aria-disabled="true">
-            <span className="nav-icon" aria-hidden="true">▤</span>
-            Air waybills
-            <span className="nav-soon">Soon</span>
-          </span>
-          <span className="nav-item disabled" aria-disabled="true">
-            <span className="nav-icon" aria-hidden="true">◇</span>
-            Finance
-            <span className="nav-soon">Soon</span>
-          </span>
+        <nav aria-label={t('Operations')}>
+          <a href="#m1">{t('Workspace')}</a>
+          <a href="#consignee-requests">{t('Consignee requests')}</a>
+          <a href="#shipments">{t('Shipments')}</a>
+          <a href="#audit-history">{t('Audit history')}</a>
         </nav>
-
-        <div className="sidebar-footer">
-          <span className="environment-dot" aria-hidden="true" />
-          <div>
-            <strong>Local development</strong>
-            <span>Foundation scaffold</span>
-          </div>
-        </div>
       </aside>
-
-      <main className="main-content" id="overview">
-        <header className="topbar">
-          <div className="breadcrumb">Workspace <span>/</span> Overview</div>
-          <div className="topbar-right">
-            <span className="preview-badge">DEVELOPER PREVIEW</span>
-            <div className="user-avatar" aria-label="Local development user">T</div>
+      <main className="operations-main">
+        <header className="operations-header">
+          <span>{t('Operations')} <span aria-hidden="true">/</span> {t('Air freight')}</span>
+          <div className="operations-controls">
+            {review && <span className="operations-environment">{t('Demo data')}</span>}
+            <label>{t('Language')}
+              <select value={language} onChange={event => setLanguage(event.target.value === 'en' ? 'en' : 'fr')}>
+                <option value="fr" lang="fr">Français</option>
+                <option value="en" lang="en">English</option>
+              </select>
+            </label>
           </div>
         </header>
-
-        <section className="page-content">
-          <div className="intro-row">
-            <div>
-              <p className="eyebrow">AIRFREIGHT FORWARDING</p>
-              <h1>Build the operation, one shipment at a time.</h1>
-              <p className="intro-copy">
-                The team workspace is set up. Start with governed master data, then connect it to shipment and AWB workflows.
-              </p>
-            </div>
-            <div className="flight-stamp" aria-hidden="true">
-              <span>OPS</span>
-              <strong>01</strong>
-              <span>FOUNDATION</span>
-            </div>
-          </div>
-
-          <section className="status-panel" aria-labelledby="status-title">
-            <div className="status-icon" aria-hidden="true">✓</div>
-            <div className="status-copy">
-              <h2 id="status-title">Your local foundation is in place</h2>
-              <p>Repository, API shell, PostgreSQL, and web client are ready for the first vertical slice.</p>
-            </div>
-            <div className="status-tag"><span /> Ready to build</div>
-          </section>
-
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">DELIVERY SEQUENCE</p>
-              <h2>Start here</h2>
-            </div>
-            <span className="sequence-note">FOUNDATION → OPERATIONS → INTEGRATION</span>
-          </div>
-
-          <div className="module-grid">
-            {modules.map((module) => (
-              <article className="module-card" key={module.number}>
-                <div className="module-card-top">
-                  <span className="module-number">{module.number}</span>
-                  <span className={module.status === 'First build slice' ? 'module-status active-status' : 'module-status'}>
-                    {module.status}
-                  </span>
-                </div>
-                <h3>{module.name}</h3>
-                <p>{module.description}</p>
-                <div className="card-rule" />
-                <span className="card-footer">AIRFREIGHT OPERATIONS</span>
-              </article>
-            ))}
-          </div>
-
-          <M1Workspace />
-          <footer className="page-footer">
-            <span>Architecture and build decisions are documented in the repository.</span>
-            <span className="footer-code">TMS / LOCAL / 001</span>
-          </footer>
-        </section>
+        <div className="operations-content">
+          <M1Workspace review={review} language={language} />
+        </div>
       </main>
     </div>
   )
 }
-
-export default App
